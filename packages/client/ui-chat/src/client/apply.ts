@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
-import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionBinding, SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { BoundActions, ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
@@ -19,6 +19,7 @@ import type {
   TurnTailOwnerProps,
 } from './contract/slots.ts'
 import type { ChatSnapshot } from './contract/snapshot.ts'
+import type { ChatNode } from './contract/chat-nodes.ts'
 import { EMPTY_CHAT_SNAPSHOT } from './contract/snapshot.ts'
 import { ApprovalCommand } from './chat/ApprovalCommand.tsx'
 import { ChatView } from './chat/ChatView.tsx'
@@ -143,6 +144,59 @@ export function apply(ctx: Context): void {
                 // Fork or child-title failure leaves the source view unchanged.
               })
           },
+          regenerate: (turn) => {
+            void (async () => {
+              const binding = ctx.sessions.binding(sessionId)
+              if (binding === undefined) return
+              const chat = chatSource(binding).getSnapshot()
+              const nodeOf = (key: string): ChatNode | undefined =>
+                chat.nodes.get(key) as ChatNode | undefined
+              // Anchor strictly before this turn: the previous turn's tail
+              // (its closing message when present, else its turn/end seq).
+              // session.fork cuts at the first turn/end at-or-after atSeq.
+              const previousTail = chat.locations.getTurn(turn - 1).map(nodeOf)
+                .findLast(candidate => candidate?.kind === 'turn-tail')
+              if (previousTail === undefined || previousTail.kind !== 'turn-tail') return
+              const atSeq = previousTail.data.closing?.finalNode.seq ?? previousTail.data.seq
+              // Resend this turn's user and steering content; durable image
+              // references are re-read and resubmitted as fresh uploads (the
+              // child owns its own admissions).
+              const parts: Parameters<SessionFace['prompt']>[0] = []
+              for (const key of chat.locations.getTurn(turn)) {
+                const candidate = nodeOf(key)
+                if (candidate === undefined
+                  || (candidate.kind !== 'user' && candidate.kind !== 'steering')) continue
+                for (const block of candidate.data.content) {
+                  if (block.type === 'text') {
+                    if (block.text !== '') parts.push({ type: 'text', text: block.text })
+                  } else if (block.type === 'image') {
+                    const read = await binding.session.readAttachment(block.attachment.attachmentId)
+                    if (read.ok) {
+                      parts.push({
+                        type: 'image',
+                        mediaType: read.value.attachment.mediaType,
+                        data: bytesToBase64(read.value.data),
+                      })
+                    }
+                  }
+                }
+              }
+              if (parts.length === 0) return
+              const childId = await ctx.sessions.fork({ sessionId, atSeq, increaseTitle: true })
+              ctx.sessions.open(childId)
+              // The child binding attaches asynchronously after open.
+              for (let attempt = 0; attempt < 50; attempt++) {
+                const child = ctx.sessions.binding(childId)?.session
+                if (child !== undefined) {
+                  await child.prompt(parts, 'queue')
+                  return
+                }
+                await new Promise(resolve => setTimeout(resolve, 100))
+              }
+            })().catch(() => {
+              // Fork, read, or resend failure leaves the source view unchanged.
+            })
+          },
         }
       },
     }, ChatView)
@@ -164,4 +218,14 @@ export function apply(ctx: Context): void {
     store: chatStore,
     inject: (): DetailsInjected => ({ closeDetails: () => { ctx.layout.closeDetails() } }),
   }, DetailsPanel))
+}
+
+/** Canonical base64 of durable image bytes for a fresh prompt upload. */
+function bytesToBase64(data: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let offset = 0; offset < data.length; offset += chunk) {
+    binary += String.fromCharCode(...data.subarray(offset, offset + chunk))
+  }
+  return btoa(binary)
 }

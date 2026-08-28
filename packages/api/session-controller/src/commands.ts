@@ -438,7 +438,24 @@ export class SessionCommandController {
     if (hasApiSessionSubagentOwner(this.ctx, agent.session, agent)) {
       rejectFailure(apiSessionSubagentOwnershipError(request.sessionId))
     }
+    // First-stop interjection flush: a stop that interrupts a running turn
+    // must not strand waiting user messages (queued follow-ups and steering
+    // the aborted turn never claimed). They promote to next-turn work and the
+    // driver wakes, so the first press stops the loop and immediately answers
+    // the waiting input; a press with nothing waiting is a plain stop.
+    // Non-user context injections stay where they are.
+    const waiting = agent.status === 'running'
+      ? [...agent.inbox.nextTurn, ...agent.inbox.nextStep]
+        .filter(message => message.source.kind === 'user')
+      : []
     agent.cancel({ kind: 'user' }, { keepInbox: true })
+    for (const message of waiting) {
+      // remove + followup re-targets 'next-turn' with identity preserved;
+      // send() during the aborted phase latches the wake, and the driver
+      // replays it at exit (or wakes directly once already idle).
+      agent.inbox.remove(message.id)
+      agent.followup(message)
+    }
     return { accepted: true }
   }
 
