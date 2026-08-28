@@ -329,6 +329,7 @@ function panelProps(data: WorkflowRunChatData, sessions = listState(), openSessi
     openFile: () => {},
     inspectCall: () => {},
     forkAt: () => {},
+    regenerate: () => {},
     renderMessageImages: () => null,
     fileMentions: () => undefined,
     openSession,

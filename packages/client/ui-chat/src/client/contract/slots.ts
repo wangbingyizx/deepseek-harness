@@ -66,6 +66,8 @@ export interface ChatNodeOwnerProps {
   openFile: (path: string) => void
   inspectCall: (callId: ToolCallId) => void
   forkAt: (seq: number) => void
+  /** Regenerate one completed turn's reply in a fresh fork (see ChatViewInjected.regenerate). */
+  regenerate: (turn: number) => void
   renderMessageImages: RenderMessageImages
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined
   /** Turn-process state when this Node belongs to a projected Turn. */
@@ -124,6 +126,13 @@ export interface ChatViewInjected {
     read: () => ChatScrollPosition | null
   }
   forkAt: (seq: number) => void
+  /**
+   * Regenerate one completed turn's reply: fork the session through the
+   * previous completed turn, resend this turn's user content in the child,
+   * and open the child. Failures leave the source view unchanged (forkAt
+   * precedent).
+   */
+  regenerate: (turn: number) => void
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined
 }
 
